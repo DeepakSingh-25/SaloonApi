@@ -1,7 +1,8 @@
 using Beauty.Application;
 using Beauty.Api;
 using Beauty.Persistence;
-using Microsoft.Data.SqlClient;
+using Npgsql;
+using NpgsqlTypes;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.DataProtection;
@@ -10,6 +11,8 @@ using System.Security.Cryptography;
 using System.Threading.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: false)
+    .AddEnvironmentVariables().AddCommandLine(args);
 var ownerEmail = builder.Configuration["Admin:OwnerEmail"]?.Trim().ToLowerInvariant()
     ?? throw new InvalidOperationException("Admin:OwnerEmail is required.");
 var codeSalt = Convert.FromHexString(builder.Configuration["Admin:CodeSalt"]
@@ -107,7 +110,7 @@ app.MapOrderEndpoints();
 app.MapGet("/api/offers", async (BeautyOfferRepository offers, CancellationToken cancellationToken) =>
 {
     try { return Results.Ok(await offers.ListAsync(false, IndiaToday(), cancellationToken)); }
-    catch (SqlException) { return Results.Json(new { error = "Offers are unavailable right now." }, statusCode: 503); }
+    catch (NpgsqlException) { return Results.Json(new { error = "Offers are unavailable right now." }, statusCode: 503); }
 });
 
 app.MapGet("/api/contact/options", async (BeautyServiceRepository services, SiteRepository site, CancellationToken cancellationToken) =>
@@ -125,7 +128,7 @@ app.MapGet("/api/contact/options", async (BeautyServiceRepository services, Site
             timeZone = "Asia/Kolkata"
         });
     }
-    catch (SqlException) { return Results.Json(new { error = "Treatments are unavailable right now." }, statusCode: 503); }
+    catch (NpgsqlException) { return Results.Json(new { error = "Treatments are unavailable right now." }, statusCode: 503); }
 });
 
 app.MapPost("/api/contact/requests", async (ContactRequestInput input,
@@ -142,14 +145,14 @@ app.MapPost("/api/contact/requests", async (ContactRequestInput input,
         if (input.Service != "consultation" && !await services.IsAvailableAsync(input.Service!, cancellationToken))
             return Results.BadRequest(new { error = "This treatment is currently unavailable. Please choose another." });
     }
-    catch (SqlException) { return Results.Json(new { error = "Treatments are unavailable right now." }, statusCode: 503); }
+    catch (NpgsqlException) { return Results.Json(new { error = "Treatments are unavailable right now." }, statusCode: 503); }
 
     var request = ContactRequestService.Create(input, now);
     try
     {
         await repository.SaveAsync(request, cancellationToken);
     }
-    catch (Exception exception) when (exception is SqlException or InvalidOperationException)
+    catch (Exception exception) when (exception is NpgsqlException or InvalidOperationException)
     {
         return Results.Json(new { error = "The request could not be saved. Please try again." }, statusCode: 503);
     }
@@ -217,7 +220,7 @@ app.MapGet("/api/admin/requests", async (int? page, string? search, AdminReposit
 app.MapGet("/api/admin/offers", async (BeautyOfferRepository offers, CancellationToken cancellationToken) =>
 {
     try { return Results.Ok(await offers.ListAsync(true, IndiaToday(), cancellationToken)); }
-    catch (SqlException) { return Results.Json(new { error = "Offers could not be loaded." }, statusCode: 503); }
+    catch (NpgsqlException) { return Results.Json(new { error = "Offers could not be loaded." }, statusCode: 503); }
 }).RequireAuthorization("AdminFull");
 
 app.MapPost("/api/admin/offers", async (AdminOfferInput input, BeautyOfferRepository offers,
@@ -232,7 +235,7 @@ app.MapPost("/api/admin/offers", async (AdminOfferInput input, BeautyOfferReposi
             return Results.BadRequest(new { error = "Choose a photo from the list." });
         return Results.Created($"/api/admin/offers/{offer.Id}", await offers.CreateAsync(offer, cancellationToken));
     }
-    catch (SqlException) { return Results.Json(new { error = "Offer could not be created." }, statusCode: 503); }
+    catch (NpgsqlException) { return Results.Json(new { error = "Offer could not be created." }, statusCode: 503); }
 }).RequireAuthorization("AdminFull");
 
 app.MapPut("/api/admin/offers/{id}", async (string id, AdminOfferInput input,
@@ -248,7 +251,7 @@ app.MapPut("/api/admin/offers/{id}", async (string id, AdminOfferInput input,
         var updated = await offers.UpdateAsync(ToOffer(id, input), cancellationToken);
         return updated is null ? Results.NotFound(new { error = "Offer not found." }) : Results.Ok(updated);
     }
-    catch (SqlException) { return Results.Json(new { error = "Offer could not be saved." }, statusCode: 503); }
+    catch (NpgsqlException) { return Results.Json(new { error = "Offer could not be saved." }, statusCode: 503); }
 }).RequireAuthorization("AdminFull");
 
 app.MapDelete("/api/admin/offers/{id}", async (string id, BeautyOfferRepository offers, CancellationToken cancellationToken) =>
@@ -258,7 +261,7 @@ app.MapDelete("/api/admin/offers/{id}", async (string id, BeautyOfferRepository 
         return await offers.DeleteAsync(id, cancellationToken)
             ? Results.NoContent() : Results.NotFound(new { error = "Offer not found." });
     }
-    catch (SqlException) { return Results.Json(new { error = "Offer could not be deleted." }, statusCode: 503); }
+    catch (NpgsqlException) { return Results.Json(new { error = "Offer could not be deleted." }, statusCode: 503); }
 }).RequireAuthorization("AdminFull");
 
 app.MapPut("/api/admin/requests/{reference}", async (string reference, AdminRequestUpdate input,
@@ -285,7 +288,7 @@ app.MapPut("/api/admin/requests/{reference}", async (string reference, AdminRequ
             input.ConfirmedDate, input.ConfirmedTime, cancellationToken);
         return updated is null ? Results.NotFound(new { error = "Request not found." }) : Results.Ok(updated);
     }
-    catch (SqlException)
+    catch (NpgsqlException)
     {
         return Results.Json(new { error = "Request could not be saved. Please try again." }, statusCode: 503);
     }

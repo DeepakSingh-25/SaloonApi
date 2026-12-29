@@ -9,4 +9,10 @@
   <Folder Name="/Presentation/">
     <Project Path="src/Presentation/Beauty.Api/Beauty.Api.csproj" />
   </Folder>
+  <Folder Name="/src/" />
+  <Folder Name="/src/Infrastructure/" />
+  <Folder Name="/tests/">
+    <Project Path="tests/Beauty.Api.SecurityChecks/Beauty.Api.SecurityChecks.csproj" />
+    <Project Path="tests/Beauty.Persistence.Checks/Beauty.Persistence.Checks.csproj" />
+  </Folder>
 </Solution>

@@ -1,5 +1,6 @@
 using System.Data;
-using Microsoft.Data.SqlClient;
+using Npgsql;
+using NpgsqlTypes;
 using Microsoft.Extensions.Configuration;
 
 namespace Beauty.Persistence;
@@ -12,13 +13,13 @@ public sealed record AdminContactRequest(string Reference, string CustomerName, 
 
 public sealed class AdminRepository(IConfiguration configuration)
 {
-    private SqlConnection CreateConnection() => SaloonDatabase.Create(configuration);
+    private NpgsqlConnection CreateConnection() => SaloonDatabase.Create(configuration);
 
     public async Task<bool> IsActiveAdminAsync(Guid id, CancellationToken cancellationToken)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
-        await using var command = new SqlCommand("SELECT COUNT(*) FROM dbo.AdminUsers WHERE Id = @Id AND (SELECT COUNT(*) FROM dbo.AdminUsers) = 1", connection);
+        await using var command = new NpgsqlCommand("SELECT COUNT(*)::integer FROM dbo.\"AdminUsers\" WHERE \"Id\" = @Id AND (SELECT COUNT(*)::integer FROM dbo.\"AdminUsers\") = 1", connection);
         command.Parameters.AddWithValue("@Id", id);
         return (int)(await command.ExecuteScalarAsync(cancellationToken) ?? 0) == 1;
     }
@@ -27,7 +28,7 @@ public sealed class AdminRepository(IConfiguration configuration)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
-        await using var command = new SqlCommand("SELECT Id, Name, Email, PasswordHash, PasswordSalt, PasswordIterations FROM dbo.AdminUsers WHERE Email = @Email AND (SELECT COUNT(*) FROM dbo.AdminUsers) = 1", connection);
+        await using var command = new NpgsqlCommand("SELECT \"Id\", \"Name\", \"Email\", \"PasswordHash\", \"PasswordSalt\", \"PasswordIterations\" FROM dbo.\"AdminUsers\" WHERE lower(\"Email\") = lower(@Email) AND (SELECT COUNT(*)::integer FROM dbo.\"AdminUsers\") = 1", connection);
         command.Parameters.AddWithValue("@Email", email);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken)) return null;
@@ -39,22 +40,22 @@ public sealed class AdminRepository(IConfiguration configuration)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
-        await using var command = new SqlCommand("SELECT TotpSecretProtected, TotpPendingProtected, TotpPendingExpiresUtc, TotpLastUsedStep FROM dbo.AdminUsers WHERE Id = @Id", connection);
+        await using var command = new NpgsqlCommand("SELECT \"TotpSecretProtected\", \"TotpPendingProtected\", \"TotpPendingExpiresUtc\", \"TotpLastUsedStep\" FROM dbo.\"AdminUsers\" WHERE \"Id\" = @Id", connection);
         command.Parameters.AddWithValue("@Id", id);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken)) throw new InvalidOperationException("Admin account not found.");
         return new AdminMfaState(reader.IsDBNull(0) ? null : (byte[])reader[0], reader.IsDBNull(1) ? null : (byte[])reader[1],
-            reader.IsDBNull(2) ? null : reader.GetDateTime(2), reader.IsDBNull(3) ? null : reader.GetInt64(3));
+            reader.IsDBNull(2) ? null : SaloonDatabase.Utc(reader.GetDateTime(2)), reader.IsDBNull(3) ? null : reader.GetInt64(3));
     }
 
     public async Task SavePendingMfaAsync(Guid id, byte[] protectedSecret, DateTime expiresUtc, CancellationToken cancellationToken)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
-        await using var command = new SqlCommand("UPDATE dbo.AdminUsers SET TotpPendingProtected = @Secret, TotpPendingExpiresUtc = @Expires WHERE Id = @Id AND TotpSecretProtected IS NULL", connection);
+        await using var command = new NpgsqlCommand("UPDATE dbo.\"AdminUsers\" SET \"TotpPendingProtected\" = @Secret, \"TotpPendingExpiresUtc\" = @Expires WHERE \"Id\" = @Id AND \"TotpSecretProtected\" IS NULL", connection);
         command.Parameters.AddWithValue("@Id", id);
         command.Parameters.AddWithValue("@Secret", protectedSecret);
-        command.Parameters.AddWithValue("@Expires", expiresUtc);
+        command.Parameters.AddWithValue("@Expires", NpgsqlDbType.Timestamp, SaloonDatabase.Timestamp(expiresUtc));
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -62,15 +63,15 @@ public sealed class AdminRepository(IConfiguration configuration)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
-        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(cancellationToken);
-        await using var command = new SqlCommand("UPDATE dbo.AdminUsers SET TotpSecretProtected = TotpPendingProtected, TotpPendingProtected = NULL, TotpPendingExpiresUtc = NULL, TotpLastUsedStep = @Step WHERE Id = @Id AND TotpSecretProtected IS NULL AND TotpPendingProtected = @Pending AND TotpPendingExpiresUtc > SYSUTCDATETIME()", connection, transaction);
+        await using var transaction = (NpgsqlTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        await using var command = new NpgsqlCommand("UPDATE dbo.\"AdminUsers\" SET \"TotpSecretProtected\" = \"TotpPendingProtected\", \"TotpPendingProtected\" = NULL, \"TotpPendingExpiresUtc\" = NULL, \"TotpLastUsedStep\" = @Step WHERE \"Id\" = @Id AND \"TotpSecretProtected\" IS NULL AND \"TotpPendingProtected\" = @Pending AND \"TotpPendingExpiresUtc\" > (clock_timestamp() AT TIME ZONE 'UTC')", connection, transaction);
         command.Parameters.AddWithValue("@Id", id);
         command.Parameters.AddWithValue("@Pending", pendingProtected);
         command.Parameters.AddWithValue("@Step", step);
         if (await command.ExecuteNonQueryAsync(cancellationToken) != 1) return false;
         foreach (var hash in recoveryHashes)
         {
-            await using var insert = new SqlCommand("INSERT dbo.AdminRecoveryCodes (AdminId, CodeHash) VALUES (@Id, @Hash)", connection, transaction);
+            await using var insert = new NpgsqlCommand("INSERT INTO dbo.\"AdminRecoveryCodes\" (\"AdminId\", \"CodeHash\") VALUES (@Id, @Hash)", connection, transaction);
             insert.Parameters.AddWithValue("@Id", id);
             insert.Parameters.AddWithValue("@Hash", hash);
             await insert.ExecuteNonQueryAsync(cancellationToken);
@@ -83,7 +84,7 @@ public sealed class AdminRepository(IConfiguration configuration)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
-        await using var command = new SqlCommand("UPDATE dbo.AdminUsers SET TotpLastUsedStep = @Step WHERE Id = @Id AND TotpSecretProtected IS NOT NULL AND (TotpLastUsedStep IS NULL OR TotpLastUsedStep < @Step)", connection);
+        await using var command = new NpgsqlCommand("UPDATE dbo.\"AdminUsers\" SET \"TotpLastUsedStep\" = @Step WHERE \"Id\" = @Id AND \"TotpSecretProtected\" IS NOT NULL AND (\"TotpLastUsedStep\" IS NULL OR \"TotpLastUsedStep\" < @Step)", connection);
         command.Parameters.AddWithValue("@Id", id);
         command.Parameters.AddWithValue("@Step", step);
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
@@ -93,7 +94,7 @@ public sealed class AdminRepository(IConfiguration configuration)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
-        await using var command = new SqlCommand("DELETE dbo.AdminRecoveryCodes WHERE AdminId = @Id AND CodeHash = @Hash", connection);
+        await using var command = new NpgsqlCommand("DELETE FROM dbo.\"AdminRecoveryCodes\" WHERE \"AdminId\" = @Id AND \"CodeHash\" = @Hash", connection);
         command.Parameters.AddWithValue("@Id", id);
         command.Parameters.AddWithValue("@Hash", hash);
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
@@ -101,21 +102,21 @@ public sealed class AdminRepository(IConfiguration configuration)
 
     public async Task<(IReadOnlyList<AdminContactRequest> Items, int Total)> GetRequestsAsync(int page, int pageSize, string search, CancellationToken cancellationToken)
     {
-        const string filter = "(@Search = N'' OR CHARINDEX(@Search, Reference) > 0 OR CHARINDEX(@Search, CustomerName) > 0 OR CHARINDEX(@Search, Mobile) > 0 OR CHARINDEX(@Search, Email) > 0 OR CHARINDEX(@Search, Service) > 0)";
+        const string filter = "(@Search = '' OR strpos(lower(\"Reference\"), lower(@Search)) > 0 OR strpos(lower(\"CustomerName\"), lower(@Search)) > 0 OR strpos(lower(\"Mobile\"), lower(@Search)) > 0 OR strpos(lower(\"Email\"), lower(@Search)) > 0 OR strpos(lower(\"Service\"), lower(@Search)) > 0)";
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
-        await using var count = new SqlCommand($"SELECT COUNT(*) FROM dbo.ContactRequests WHERE {filter}", connection);
-        count.Parameters.Add("@Search", SqlDbType.NVarChar, 100).Value = search;
+        await using var count = new NpgsqlCommand($"SELECT COUNT(*)::integer FROM dbo.\"ContactRequests\" WHERE {filter}", connection);
+        count.Parameters.Add("@Search", NpgsqlDbType.Varchar, 100).Value = search;
         var total = (int)(await count.ExecuteScalarAsync(cancellationToken) ?? 0);
-        await using var command = new SqlCommand($"""
-            SELECT Reference, CustomerName, Mobile, Email, Service, PreferredDate, PreferredTime,
-                   Requirements, Status, CreatedAtUtc, InternalNotes, ConfirmedDate, ConfirmedTime, UpdatedAtUtc
-            FROM dbo.ContactRequests
+        await using var command = new NpgsqlCommand($"""
+            SELECT "Reference", "CustomerName", "Mobile", "Email", "Service", "PreferredDate", "PreferredTime",
+                   "Requirements", "Status", "CreatedAtUtc", "InternalNotes", "ConfirmedDate", "ConfirmedTime", "UpdatedAtUtc"
+            FROM dbo."ContactRequests"
             WHERE {filter}
-            ORDER BY CreatedAtUtc DESC, Id DESC
-            OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY
+            ORDER BY "CreatedAtUtc" DESC, "Id" DESC
+            LIMIT @PageSize OFFSET @Offset
             """, connection);
-        command.Parameters.Add("@Search", SqlDbType.NVarChar, 100).Value = search;
+        command.Parameters.Add("@Search", NpgsqlDbType.Varchar, 100).Value = search;
         command.Parameters.AddWithValue("@Offset", (page - 1) * pageSize);
         command.Parameters.AddWithValue("@PageSize", pageSize);
         var items = new List<AdminContactRequest>();
@@ -130,37 +131,37 @@ public sealed class AdminRepository(IConfiguration configuration)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
-        await using var update = new SqlCommand("""
-            UPDATE dbo.ContactRequests
-            SET Status = @Status, InternalNotes = @Notes, ConfirmedDate = @ConfirmedDate,
-                ConfirmedTime = @ConfirmedTime, UpdatedAtUtc = SYSUTCDATETIME()
-            WHERE Reference = @Reference
+        await using var update = new NpgsqlCommand("""
+            UPDATE dbo."ContactRequests"
+            SET "Status" = @Status, "InternalNotes" = @Notes, "ConfirmedDate" = @ConfirmedDate,
+                "ConfirmedTime" = @ConfirmedTime, "UpdatedAtUtc" = (clock_timestamp() AT TIME ZONE 'UTC')
+            WHERE "Reference" = @Reference
             """, connection);
-        update.Parameters.Add("@Reference", SqlDbType.VarChar, 32).Value = reference;
-        update.Parameters.Add("@Status", SqlDbType.VarChar, 20).Value = status;
-        update.Parameters.Add("@Notes", SqlDbType.NVarChar, 1000).Value = (object?)notes ?? DBNull.Value;
-        update.Parameters.Add("@ConfirmedDate", SqlDbType.Date).Value = confirmedDate is { } date
+        update.Parameters.Add("@Reference", NpgsqlDbType.Varchar, 32).Value = reference;
+        update.Parameters.Add("@Status", NpgsqlDbType.Varchar, 20).Value = status;
+        update.Parameters.Add("@Notes", NpgsqlDbType.Varchar, 1000).Value = (object?)notes ?? DBNull.Value;
+        update.Parameters.Add("@ConfirmedDate", NpgsqlDbType.Date).Value = confirmedDate is { } date
             ? date.ToDateTime(TimeOnly.MinValue) : DBNull.Value;
-        update.Parameters.Add("@ConfirmedTime", SqlDbType.Time).Value = confirmedTime is { } time
+        update.Parameters.Add("@ConfirmedTime", NpgsqlDbType.Time).Value = confirmedTime is { } time
             ? time.ToTimeSpan() : DBNull.Value;
         if (await update.ExecuteNonQueryAsync(cancellationToken) != 1) return null;
 
-        await using var select = new SqlCommand("""
-            SELECT Reference, CustomerName, Mobile, Email, Service, PreferredDate, PreferredTime,
-                   Requirements, Status, CreatedAtUtc, InternalNotes, ConfirmedDate, ConfirmedTime, UpdatedAtUtc
-            FROM dbo.ContactRequests WHERE Reference = @Reference
+        await using var select = new NpgsqlCommand("""
+            SELECT "Reference", "CustomerName", "Mobile", "Email", "Service", "PreferredDate", "PreferredTime",
+                   "Requirements", "Status", "CreatedAtUtc", "InternalNotes", "ConfirmedDate", "ConfirmedTime", "UpdatedAtUtc"
+            FROM dbo."ContactRequests" WHERE "Reference" = @Reference
             """, connection);
-        select.Parameters.Add("@Reference", SqlDbType.VarChar, 32).Value = reference;
+        select.Parameters.Add("@Reference", NpgsqlDbType.Varchar, 32).Value = reference;
         await using var reader = await select.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) ? ReadRequest(reader) : null;
     }
 
-    private static AdminContactRequest ReadRequest(SqlDataReader reader) => new(
+    private static AdminContactRequest ReadRequest(NpgsqlDataReader reader) => new(
         reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetString(4),
-        DateOnly.FromDateTime(reader.GetDateTime(5)), TimeOnly.FromTimeSpan(reader.GetTimeSpan(6)),
-        reader.IsDBNull(7) ? null : reader.GetString(7), reader.GetString(8), reader.GetDateTime(9),
+        reader.GetFieldValue<DateOnly>(5), reader.GetFieldValue<TimeOnly>(6),
+        reader.IsDBNull(7) ? null : reader.GetString(7), reader.GetString(8), SaloonDatabase.Utc(reader.GetDateTime(9)),
         reader.IsDBNull(10) ? null : reader.GetString(10),
-        reader.IsDBNull(11) ? null : DateOnly.FromDateTime(reader.GetDateTime(11)),
-        reader.IsDBNull(12) ? null : TimeOnly.FromTimeSpan(reader.GetTimeSpan(12)),
-        reader.IsDBNull(13) ? null : reader.GetDateTime(13));
+        reader.IsDBNull(11) ? null : reader.GetFieldValue<DateOnly>(11),
+        reader.IsDBNull(12) ? null : reader.GetFieldValue<TimeOnly>(12),
+        reader.IsDBNull(13) ? null : SaloonDatabase.Utc(reader.GetDateTime(13)));
 }

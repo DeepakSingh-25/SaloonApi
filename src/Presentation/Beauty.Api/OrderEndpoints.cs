@@ -1,7 +1,8 @@
 using Beauty.Application;
 using Beauty.Domain;
 using Beauty.Persistence;
-using Microsoft.Data.SqlClient;
+using Npgsql;
+using NpgsqlTypes;
 
 namespace Beauty.Api;
 
@@ -30,7 +31,7 @@ public static class OrderEndpoints
                 if (order.Total != input.Total)
                     return Results.Conflict(new { error = "A price has changed. Please check the new total and place your order again." });
                 try { await orders.SaveAsync(order, token); }
-                catch (SqlException exception) when (exception.Number == 2627)
+                catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.UniqueViolation)
                 {
                     // The same order arrived twice at once. Report the one that was saved.
                     if (await orders.FindReferenceAsync(order.Id, token) is { } first) return Results.Ok(new { reference = first });

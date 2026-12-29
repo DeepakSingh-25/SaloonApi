@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using Beauty.Persistence;
-using Microsoft.Data.SqlClient;
+using Npgsql;
+using NpgsqlTypes;
 
 namespace Beauty.Api;
 
@@ -177,7 +178,7 @@ public static partial class ContentEndpoints
     internal static async Task<IResult> Guard(string error, Func<Task<IResult>> action)
     {
         try { return await action(); }
-        catch (SqlException) { return Results.Json(new { error }, statusCode: 503); }
+        catch (NpgsqlException) { return Results.Json(new { error }, statusCode: 503); }
     }
 
     private static IResult Bad(string error) => Results.BadRequest(new { error });
