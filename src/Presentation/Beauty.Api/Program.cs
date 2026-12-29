@@ -294,6 +294,8 @@ app.MapPut("/api/admin/requests/{reference}", async (string reference, AdminRequ
     }
 }).RequireAuthorization("AdminFull");
 
+app.MapGet("/", () => "Saloon API is running");
+
 app.Run();
 
 static Task SignIn(HttpContext context, AdminUser user, bool complete)
