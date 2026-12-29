@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/Core/">
+    <Project Path="src/Core/Beauty.Application/Beauty.Application.csproj" />
+    <Project Path="src/Core/Beauty.Domain/Beauty.Domain.csproj" />
+  </Folder>
+  <Folder Name="/Infrastructure/">
+    <Project Path="src/Infrastructure/Beauty.Persistence/Beauty.Persistence.csproj" />
+  </Folder>
+  <Folder Name="/Presentation/">
+    <Project Path="src/Presentation/Beauty.Api/Beauty.Api.csproj" />
+  </Folder>
+</Solution>
