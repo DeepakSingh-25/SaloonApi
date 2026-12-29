@@ -17,7 +17,7 @@ For this workstation, `src/Presentation/Beauty.Api/appsettings.Local.json` conta
 Run locally from the repository:
 
 ```powershell
-dotnet run --project src/Presentation/Beauty.Api --no-launch-profile --urls http://127.0.0.1:5107
+dotnet run --project src/Presentation/Beauty.Api --launch-profile Beauty.Api
 ```
 
 The existing Angular development proxy targets that address. A local fetch endpoint is `http://127.0.0.1:5107/api/products`. In the Angular app use `fetch('/api/products')`. A publicly reachable API URL requires deployment of this API; the Neon hostname is a database endpoint, not an HTTP API.
