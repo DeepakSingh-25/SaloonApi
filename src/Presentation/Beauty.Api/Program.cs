@@ -82,16 +82,13 @@ builder.Services.AddRateLimiter(options =>
     options.RejectionStatusCode = 429;
 });
 var app = builder.Build();
-if (app.Environment.IsDevelopment())
+app.UseSwagger();
+app.UseSwaggerUI(options =>
 {
-    app.UseSwagger();
-    app.UseSwaggerUI(options =>
-    {
-        options.SwaggerEndpoint("v1/swagger.json", "Beauty Studio API v1");
-        options.DocumentTitle = "Beauty Studio API";
-        options.UseRequestInterceptor("function (request) { request.headers['X-Requested-With'] = 'XMLHttpRequest'; return request; }");
-    });
-}
+    options.SwaggerEndpoint("v1/swagger.json", "Beauty Studio API v1");
+    options.DocumentTitle = "Beauty Studio API";
+    options.UseRequestInterceptor("function (request) { request.headers['X-Requested-With'] = 'XMLHttpRequest'; return request; }");
+});
 app.Use(async (context, next) =>
 {
     if (context.Request.Path.StartsWithSegments("/api/admin"))
@@ -309,9 +306,7 @@ app.MapPut("/api/admin/requests/{reference}", async (string reference, AdminRequ
     }
 }).RequireAuthorization("AdminFull");
 
-app.MapGet("/", () => app.Environment.IsDevelopment()
-    ? Results.Redirect("/swagger")
-    : Results.Text("Saloon API is running")).ExcludeFromDescription();
+app.MapGet("/", () => Results.Redirect("swagger/index.html")).ExcludeFromDescription();
 
 app.Run();
 
