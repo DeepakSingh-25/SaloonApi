@@ -21,7 +21,7 @@ foreach (var connection in new[] {
     try { using var refused = SaloonDatabase.Create(Config(connection)); throw new Exception("Unsafe target accepted"); }
     catch (InvalidOperationException) { checks++; }
 }
-using (var guarded = SaloonDatabase.Create(Config($"Host={SaloonDatabase.NeonHost};Database=neondb;Username=test;SSL Mode=Disable;Include Error Detail=true")))
+using (var guarded = SaloonDatabase.Create(Config($"Host={SaloonDatabase.NeonHost};Database=neondb;Username=test;Password=synthetic-not-used;SSL Mode=Disable;Include Error Detail=true")))
 {
     var settings = new NpgsqlConnectionStringBuilder(guarded.ConnectionString);
     Check(settings.SslMode == SslMode.VerifyFull && !settings.IncludeErrorDetail, "TLS/privacy guard failed");

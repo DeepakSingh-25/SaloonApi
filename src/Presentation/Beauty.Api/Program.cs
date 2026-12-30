@@ -18,6 +18,7 @@ builder.Services.AddSwaggerGen(options =>
 });
 builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: false)
     .AddEnvironmentVariables().AddCommandLine(args);
+builder.Services.AddSingleton<SafeErrorLog>();
 var ownerEmail = builder.Configuration["Admin:OwnerEmail"]?.Trim().ToLowerInvariant()
     ?? throw new InvalidOperationException("Admin:OwnerEmail is required.");
 var codeSalt = Convert.FromHexString(builder.Configuration["Admin:CodeSalt"]
@@ -28,7 +29,7 @@ var keyDirectory = Path.Combine(builder.Environment.ContentRootPath, "App_Data",
 Directory.CreateDirectory(keyDirectory);
 var dataProtection = builder.Services.AddDataProtection()
     .PersistKeysToFileSystem(new DirectoryInfo(keyDirectory));
-if (OperatingSystem.IsWindows()) dataProtection.ProtectKeysWithDpapi();
+if (OperatingSystem.IsWindows()) dataProtection.ProtectKeysWithDpapi(protectToLocalMachine: true);
 builder.Services.AddScoped<IContactRequestRepository, SqlContactRequestRepository>();
 builder.Services.AddScoped<AdminRepository>();
 builder.Services.AddScoped<BeautyServiceRepository>();
@@ -82,6 +83,8 @@ builder.Services.AddRateLimiter(options =>
     options.RejectionStatusCode = 429;
 });
 var app = builder.Build();
+app.Services.GetRequiredService<SafeErrorLog>().RecordConfiguration(app.Configuration);
+app.UseMiddleware<SafeExceptionMiddleware>();
 app.UseSwagger();
 app.UseSwaggerUI(options =>
 {
@@ -122,7 +125,7 @@ app.MapOrderEndpoints();
 app.MapGet("/api/offers", async (BeautyOfferRepository offers, CancellationToken cancellationToken) =>
 {
     try { return Results.Ok(await offers.ListAsync(false, IndiaToday(), cancellationToken)); }
-    catch (NpgsqlException) { return Results.Json(new { error = "Offers are unavailable right now." }, statusCode: 503); }
+    catch (NpgsqlException exception) { return new ApiFailure(exception, "Offers are unavailable right now."); }
 });
 
 app.MapGet("/api/contact/options", async (BeautyServiceRepository services, SiteRepository site, CancellationToken cancellationToken) =>
@@ -140,7 +143,7 @@ app.MapGet("/api/contact/options", async (BeautyServiceRepository services, Site
             timeZone = "Asia/Kolkata"
         });
     }
-    catch (NpgsqlException) { return Results.Json(new { error = "Treatments are unavailable right now." }, statusCode: 503); }
+    catch (NpgsqlException exception) { return new ApiFailure(exception, "Treatments are unavailable right now."); }
 });
 
 app.MapPost("/api/contact/requests", async (ContactRequestInput input,
@@ -157,7 +160,7 @@ app.MapPost("/api/contact/requests", async (ContactRequestInput input,
         if (input.Service != "consultation" && !await services.IsAvailableAsync(input.Service!, cancellationToken))
             return Results.BadRequest(new { error = "This treatment is currently unavailable. Please choose another." });
     }
-    catch (NpgsqlException) { return Results.Json(new { error = "Treatments are unavailable right now." }, statusCode: 503); }
+    catch (NpgsqlException exception) { return new ApiFailure(exception, "Treatments are unavailable right now."); }
 
     var request = ContactRequestService.Create(input, now);
     try
@@ -166,7 +169,7 @@ app.MapPost("/api/contact/requests", async (ContactRequestInput input,
     }
     catch (Exception exception) when (exception is NpgsqlException or InvalidOperationException)
     {
-        return Results.Json(new { error = "The request could not be saved. Please try again." }, statusCode: 503);
+        return new ApiFailure(exception, "The request could not be saved. Please try again.");
     }
 
     return Results.Created($"/api/contact/requests/{request.Reference}", new
@@ -232,7 +235,7 @@ app.MapGet("/api/admin/requests", async (int? page, string? search, AdminReposit
 app.MapGet("/api/admin/offers", async (BeautyOfferRepository offers, CancellationToken cancellationToken) =>
 {
     try { return Results.Ok(await offers.ListAsync(true, IndiaToday(), cancellationToken)); }
-    catch (NpgsqlException) { return Results.Json(new { error = "Offers could not be loaded." }, statusCode: 503); }
+    catch (NpgsqlException exception) { return new ApiFailure(exception, "Offers could not be loaded."); }
 }).RequireAuthorization("AdminFull");
 
 app.MapPost("/api/admin/offers", async (AdminOfferInput input, BeautyOfferRepository offers,
@@ -247,7 +250,7 @@ app.MapPost("/api/admin/offers", async (AdminOfferInput input, BeautyOfferReposi
             return Results.BadRequest(new { error = "Choose a photo from the list." });
         return Results.Created($"/api/admin/offers/{offer.Id}", await offers.CreateAsync(offer, cancellationToken));
     }
-    catch (NpgsqlException) { return Results.Json(new { error = "Offer could not be created." }, statusCode: 503); }
+    catch (NpgsqlException exception) { return new ApiFailure(exception, "Offer could not be created."); }
 }).RequireAuthorization("AdminFull");
 
 app.MapPut("/api/admin/offers/{id}", async (string id, AdminOfferInput input,
@@ -263,7 +266,7 @@ app.MapPut("/api/admin/offers/{id}", async (string id, AdminOfferInput input,
         var updated = await offers.UpdateAsync(ToOffer(id, input), cancellationToken);
         return updated is null ? Results.NotFound(new { error = "Offer not found." }) : Results.Ok(updated);
     }
-    catch (NpgsqlException) { return Results.Json(new { error = "Offer could not be saved." }, statusCode: 503); }
+    catch (NpgsqlException exception) { return new ApiFailure(exception, "Offer could not be saved."); }
 }).RequireAuthorization("AdminFull");
 
 app.MapDelete("/api/admin/offers/{id}", async (string id, BeautyOfferRepository offers, CancellationToken cancellationToken) =>
@@ -273,7 +276,7 @@ app.MapDelete("/api/admin/offers/{id}", async (string id, BeautyOfferRepository 
         return await offers.DeleteAsync(id, cancellationToken)
             ? Results.NoContent() : Results.NotFound(new { error = "Offer not found." });
     }
-    catch (NpgsqlException) { return Results.Json(new { error = "Offer could not be deleted." }, statusCode: 503); }
+    catch (NpgsqlException exception) { return new ApiFailure(exception, "Offer could not be deleted."); }
 }).RequireAuthorization("AdminFull");
 
 app.MapPut("/api/admin/requests/{reference}", async (string reference, AdminRequestUpdate input,
@@ -300,9 +303,9 @@ app.MapPut("/api/admin/requests/{reference}", async (string reference, AdminRequ
             input.ConfirmedDate, input.ConfirmedTime, cancellationToken);
         return updated is null ? Results.NotFound(new { error = "Request not found." }) : Results.Ok(updated);
     }
-    catch (NpgsqlException)
+    catch (NpgsqlException exception)
     {
-        return Results.Json(new { error = "Request could not be saved. Please try again." }, statusCode: 503);
+        return new ApiFailure(exception, "Request could not be saved. Please try again.");
     }
 }).RequireAuthorization("AdminFull");
 

@@ -178,7 +178,7 @@ public static partial class ContentEndpoints
     internal static async Task<IResult> Guard(string error, Func<Task<IResult>> action)
     {
         try { return await action(); }
-        catch (NpgsqlException) { return Results.Json(new { error }, statusCode: 503); }
+        catch (NpgsqlException exception) { return new ApiFailure(exception, error); }
     }
 
     private static IResult Bad(string error) => Results.BadRequest(new { error });
